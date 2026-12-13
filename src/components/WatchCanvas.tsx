@@ -312,8 +312,8 @@ function CameraRig({ activePreset, presetNonce, autoRotateUserEnabled }: CameraR
   const isTransitioningRef = useRef(false);
   const holdUntilRef = useRef(0);
 
-  const desiredPosRef = useRef(new THREE.Vector3(0.16, 0.1, 4.35));
-  const desiredTargetRef = useRef(new THREE.Vector3(0.04, 0.0, 0.42));
+  const desiredPosRef = useRef(new THREE.Vector3(0.24, 0.14, 5.55));
+  const desiredTargetRef = useRef(new THREE.Vector3(0.05, -0.02, 0.22));
 
   useEffect(() => {
     const preset = CAMERA_PRESETS.find((p) => p.id === activePreset) ?? CAMERA_PRESETS[0];
@@ -460,7 +460,7 @@ export default function WatchCanvas({
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [0.16, 0.1, 4.35], fov: 35, near: 0.1, far: 45 }}
+        camera={{ position: [0.24, 0.14, 5.55], fov: 35, near: 0.1, far: 45 }}
         gl={{
           antialias: true,
           alpha: true,
