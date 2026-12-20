@@ -24,7 +24,7 @@ import {
   StrapColorId,
   TECHNICAL_SPECS_TABLE,
 } from '@/types/watch';
-import type { ModelTelemetry } from '@/components/WatchCanvas';
+import type { ModelTelemetry, RenderEngineTier } from '@/components/WatchCanvas';
 
 const WatchCanvas = dynamic(() => import('@/components/WatchCanvas'), {
   ssr: false,
@@ -47,6 +47,7 @@ export default function ShowcaseExperience() {
   const [presetNonce, setPresetNonce] = useState<number>(0);
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [scrollProgress, setScrollProgress] = useState<number>(0);
+  const [engineTier, setEngineTier] = useState<RenderEngineTier>('webgl2');
   const [telemetry, setTelemetry] = useState<ModelTelemetry>({
     meshes: 18,
     vertices: 14168,
@@ -192,6 +193,7 @@ export default function ShowcaseExperience() {
             presetNonce={presetNonce}
             autoRotateUserEnabled={autoRotate}
             onModelLoaded={handleModelLoaded}
+            onEngineResolved={setEngineTier}
           />
         </div>
 
@@ -233,7 +235,13 @@ export default function ShowcaseExperience() {
                       isXRay ? 'text-cyber-cyan' : 'text-emerald-400'
                     }`}
                   >
-                    {isXRay ? 'HOLOGRAPHIC X-RAY' : 'ACES PBR STUDIO'}
+                    {isXRay
+                      ? 'HOLOGRAPHIC X-RAY'
+                      : engineTier === 'software'
+                      ? 'CPU 3D RASTER STUDIO'
+                      : engineTier === 'webgl1'
+                      ? 'WEBGL COMPAT STUDIO'
+                      : 'ACES PBR STUDIO'}
                   </span>
                 </div>
               </div>

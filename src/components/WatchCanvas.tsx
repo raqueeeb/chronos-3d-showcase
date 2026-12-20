@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
   ContactShadows,
@@ -20,12 +20,15 @@ import {
   STRAP_COLORS,
   StrapColorId,
 } from '@/types/watch';
+import SoftwareWatchCanvas from '@/components/SoftwareWatchCanvas';
 
 export interface ModelTelemetry {
   meshes: number;
   vertices: number;
   triangles: number;
 }
+
+export type RenderEngineTier = 'probing' | 'webgl2' | 'webgl2-compat' | 'webgl1' | 'software';
 
 interface WatchCanvasProps {
   strapColor: StrapColorId;
@@ -34,6 +37,7 @@ interface WatchCanvasProps {
   presetNonce: number;
   autoRotateUserEnabled: boolean;
   onModelLoaded?: (telemetry: ModelTelemetry) => void;
+  onEngineResolved?: (tier: RenderEngineTier) => void;
 }
 
 interface BaselineMaterialState {
@@ -47,6 +51,172 @@ interface BaselineMaterialState {
   metalness: number;
   map: THREE.Texture | null;
   emissiveMap: THREE.Texture | null;
+}
+
+/**
+ * Safely probes whether Three.js WebGLRenderer can initialize without throwing,
+ * progressing from high-performance MSAA WebGL2 down to compatible WebGL1,
+ * and falling back cleanly to the real-time Software 3D GLB engine if WebGL is disabled.
+ */
+function detectRenderEngineTier(): Exclude<RenderEngineTier, 'probing'> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return 'software';
+  }
+
+  const attempts: {
+    tier: 'webgl2' | 'webgl2-compat' | 'webgl1';
+    ctxNames: ('webgl2' | 'webgl' | 'experimental-webgl')[];
+    attrs: WebGLContextAttributes;
+  }[] = [
+    {
+      tier: 'webgl2',
+      ctxNames: ['webgl2'],
+      attrs: {
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      },
+    },
+    {
+      tier: 'webgl2-compat',
+      ctxNames: ['webgl2'],
+      attrs: {
+        antialias: false,
+        alpha: true,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      },
+    },
+    {
+      tier: 'webgl1',
+      ctxNames: ['webgl', 'experimental-webgl'],
+      attrs: {
+        antialias: false,
+        alpha: true,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      },
+    },
+  ];
+
+  for (const attempt of attempts) {
+    for (const ctxName of attempt.ctxNames) {
+      let probeRenderer: THREE.WebGLRenderer | null = null;
+      try {
+        const testCanvas = document.createElement('canvas');
+        testCanvas.width = 4;
+        testCanvas.height = 4;
+        const gl = testCanvas.getContext(ctxName, attempt.attrs) as WebGLRenderingContext | null;
+        if (!gl) continue;
+
+        probeRenderer = new THREE.WebGLRenderer({
+          canvas: testCanvas,
+          context: gl,
+          alpha: true,
+          antialias: Boolean(attempt.attrs.antialias),
+          powerPreference: attempt.attrs.powerPreference,
+          failIfMajorPerformanceCaveat: false,
+        });
+
+        const loseExt = gl.getExtension('WEBGL_lose_context');
+        probeRenderer.dispose();
+        if (loseExt) loseExt.loseContext();
+        return attempt.tier;
+      } catch {
+        if (probeRenderer) {
+          try {
+            probeRenderer.dispose();
+          } catch {
+            // ignore disposal error during probe
+          }
+        }
+      }
+    }
+  }
+
+  return 'software';
+}
+
+function createTierWebGLRenderer(
+  canvas: HTMLCanvasElement,
+  tier: 'webgl2' | 'webgl2-compat' | 'webgl1'
+): THREE.WebGLRenderer {
+  const antialias = tier === 'webgl2';
+  const powerPreference = tier === 'webgl2' ? 'high-performance' : 'default';
+  const attrs: WebGLContextAttributes = {
+    antialias,
+    alpha: true,
+    stencil: true,
+    depth: true,
+    powerPreference,
+    failIfMajorPerformanceCaveat: false,
+  };
+
+  let gl: WebGLRenderingContext | null = null;
+  if (tier === 'webgl2' || tier === 'webgl2-compat') {
+    gl = canvas.getContext('webgl2', attrs) as WebGLRenderingContext | null;
+  }
+  if (!gl) {
+    gl =
+      (canvas.getContext('webgl', attrs) as WebGLRenderingContext | null) ||
+      (canvas.getContext('experimental-webgl', attrs) as WebGLRenderingContext | null);
+  }
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    context: gl ?? undefined,
+    antialias,
+    alpha: true,
+    powerPreference,
+    failIfMajorPerformanceCaveat: false,
+  });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  return renderer;
+}
+
+class WebGLStageErrorBoundary extends Component<
+  { onFallback: () => void; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { onFallback: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error): void {
+    console.warn('WebGL stage switched to software 3D fallback:', error.message);
+    this.props.onFallback();
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
+class ThreeOptionalEffectBoundary extends Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) return null;
+    return this.props.children;
+  }
 }
 
 function CanvasLoader() {
@@ -84,6 +254,8 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
     let meshCount = 0;
     let vertCount = 0;
     let triCount = 0;
+    let foundStrapMat: THREE.MeshStandardMaterial | null = null;
+    let foundSecondHand: THREE.Object3D | null = null;
 
     root.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -105,6 +277,7 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
         mesh.receiveShadow = true;
 
         const name = mesh.name;
+        const rawMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
 
         if (name === 'Watch_Crystal_Glass') {
           const glassMat = new THREE.MeshPhysicalMaterial({
@@ -123,8 +296,8 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
           });
           mesh.material = glassMat;
           mesh.renderOrder = 4;
-        } else if (mesh.material) {
-          const clonedMat = (mesh.material as THREE.MeshStandardMaterial).clone();
+        } else if (rawMat) {
+          const clonedMat = (rawMat as THREE.MeshStandardMaterial).clone();
 
           if (
             name === 'Watch_Case_Titanium' ||
@@ -166,41 +339,51 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
             if (clonedMat.normalMap) {
               clonedMat.normalScale = new THREE.Vector2(0.95, 0.95);
             }
-            strapMaterialRef.current = clonedMat;
+            foundStrapMat = clonedMat;
           }
 
           mesh.material = clonedMat;
         }
 
         if (name === 'Watch_Hand_Second') {
-          secondHandRef.current = mesh;
+          foundSecondHand = mesh;
         }
 
         const stdMat = mesh.material as THREE.MeshStandardMaterial;
-        baselineMap.set(mesh, {
-          color: stdMat.color.clone(),
-          emissive: stdMat.emissive ? stdMat.emissive.clone() : new THREE.Color('#000000'),
-          emissiveIntensity: stdMat.emissiveIntensity ?? 0,
-          opacity: stdMat.opacity ?? 1,
-          transparent: stdMat.transparent ?? false,
-          depthWrite: stdMat.depthWrite ?? true,
-          roughness: stdMat.roughness ?? 0.4,
-          metalness: stdMat.metalness ?? 0.0,
-          map: stdMat.map ?? null,
-          emissiveMap: stdMat.emissiveMap ?? null,
-        });
+        if (stdMat && stdMat.color) {
+          baselineMap.set(mesh, {
+            color: stdMat.color.clone(),
+            emissive: stdMat.emissive ? stdMat.emissive.clone() : new THREE.Color('#000000'),
+            emissiveIntensity: stdMat.emissiveIntensity ?? 0,
+            opacity: stdMat.opacity ?? 1,
+            transparent: stdMat.transparent ?? false,
+            depthWrite: stdMat.depthWrite ?? true,
+            roughness: stdMat.roughness ?? 0.4,
+            metalness: stdMat.metalness ?? 0.0,
+            map: stdMat.map ?? null,
+            emissiveMap: stdMat.emissiveMap ?? null,
+          });
+        }
       }
     });
 
-    baselineMapRef.current = baselineMap;
-    return { root, telemetry: { meshes: meshCount, vertices: vertCount, triangles: triCount } };
+    return {
+      root,
+      baselineMap,
+      foundStrapMat,
+      foundSecondHand,
+      telemetry: { meshes: meshCount, vertices: vertCount, triangles: triCount },
+    };
   }, [gltf.scene]);
 
   useEffect(() => {
+    baselineMapRef.current = clonedScene.baselineMap;
+    strapMaterialRef.current = clonedScene.foundStrapMat;
+    secondHandRef.current = clonedScene.foundSecondHand;
     if (onModelLoaded) {
       onModelLoaded(clonedScene.telemetry);
     }
-  }, [clonedScene.telemetry, onModelLoaded]);
+  }, [clonedScene, onModelLoaded]);
 
   useEffect(() => {
     const selected = STRAP_COLORS.find((c) => c.id === strapColor) ?? STRAP_COLORS[0];
@@ -209,8 +392,9 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
 
   // Toggle Holographic X-Ray / Wireframe schematic view across all 18 watch components
   useEffect(() => {
-    baselineMapRef.current.forEach((base, mesh) => {
+    clonedScene.baselineMap.forEach((base, mesh) => {
       const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat) return;
       const name = mesh.name;
 
       if (isXRay) {
@@ -268,18 +452,17 @@ function WatchModel({ strapColor, isXRay, onModelLoaded }: WatchModelProps) {
       }
       mat.needsUpdate = true;
     });
-  }, [isXRay]);
+  }, [isXRay, clonedScene.baselineMap]);
 
   useFrame((state, delta) => {
-    // Smooth dynamic strap color transition when in PBR mode
+    const safeDelta = Math.min(0.1, Math.max(0.0001, delta));
     if (!isXRay && strapMaterialRef.current) {
       strapMaterialRef.current.color.lerp(
         targetStrapColorRef.current,
-        1 - Math.exp(-delta * 8.5)
+        1 - Math.exp(-safeDelta * 8.5)
       );
     }
 
-    // Real-time sweeping mechanical-quartz hybrid second hand (60s revolution around +Z dial normal)
     if (secondHandRef.current) {
       const elapsed = state.clock.getElapsedTime();
       secondHandRef.current.rotation.z = -(elapsed * (Math.PI * 2)) / 60;
@@ -320,7 +503,6 @@ function CameraRig({ activePreset, presetNonce, autoRotateUserEnabled }: CameraR
     desiredPosRef.current.set(...preset.position);
     desiredTargetRef.current.set(...preset.target);
     isTransitioningRef.current = true;
-    // Give close-up presets (Side Crown, Macro Strap) a brief steady inspection pause before gentle idle orbit resumes
     if (presetNonce > 0) {
       holdUntilRef.current = performance.now() + (activePreset === 'front' ? 1400 : 5500);
     }
@@ -330,8 +512,9 @@ function CameraRig({ activePreset, presetNonce, autoRotateUserEnabled }: CameraR
     const controls = controlsRef.current;
     if (!controls) return;
 
+    const safeDelta = Math.min(0.1, Math.max(0.0001, delta));
     if (isTransitioningRef.current && !isDragging) {
-      const alpha = 1 - Math.exp(-delta * 5.2);
+      const alpha = 1 - Math.exp(-safeDelta * 5.2);
       camera.position.lerp(desiredPosRef.current, alpha);
       controls.target.lerp(desiredTargetRef.current, alpha);
 
@@ -351,7 +534,6 @@ function CameraRig({ activePreset, presetNonce, autoRotateUserEnabled }: CameraR
       performance.now() > holdUntilRef.current;
 
     controls.autoRotate = canAutoRotate;
-    controls.update();
   });
 
   return (
@@ -378,71 +560,78 @@ function CameraRig({ activePreset, presetNonce, autoRotateUserEnabled }: CameraR
   );
 }
 
-function StudioLightingRig() {
+function StudioLightingRig({ enableCubemap }: { enableCubemap: boolean }) {
   return (
     <>
-      <ambientLight intensity={0.35} />
+      <ambientLight intensity={enableCubemap ? 0.35 : 0.9} />
       <directionalLight
         position={[3.8, 5.2, 4.6]}
-        intensity={2.1}
+        intensity={enableCubemap ? 2.1 : 3.2}
         color="#f5f9ff"
-        castShadow
+        castShadow={enableCubemap}
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
       />
-      <directionalLight position={[-4.2, 2.4, -3.2]} intensity={1.15} color="#b8d4ff" />
-      <pointLight position={[2.2, -0.4, 2.5]} intensity={0.85} color="#00f0ff" distance={8} />
+      <directionalLight
+        position={[-4.2, 2.4, -3.2]}
+        intensity={enableCubemap ? 1.15 : 2.1}
+        color="#b8d4ff"
+      />
+      <directionalLight
+        position={[4.8, 0.8, 1.8]}
+        intensity={enableCubemap ? 0.5 : 1.8}
+        color="#fff6ec"
+      />
+      <pointLight position={[2.2, -0.4, 2.5]} intensity={0.95} color="#00f0ff" distance={9} />
 
-      {/* Zero-network-latency procedural HDRI studio softboxes tailored for brushed titanium & domed sapphire */}
-      <Environment resolution={512}>
-        <group rotation={[0, 0, 0]}>
-          {/* Overhead diffused key softbox */}
-          <Lightformer
-            form="rect"
-            intensity={3.4}
-            color="#ffffff"
-            position={[0, 5.5, 2.2]}
-            rotation={[Math.PI / 2.4, 0, 0]}
-            scale={[7.5, 3.2, 1]}
-          />
-          {/* Front-left diagonal crystal reflection sweep */}
-          <Lightformer
-            form="rect"
-            intensity={2.5}
-            color="#eef6ff"
-            position={[-4.6, 2.2, 3.8]}
-            rotation={[0, Math.PI / 3.2, 0.2]}
-            scale={[2.8, 6.2, 1]}
-          />
-          {/* Right 3-o'clock knurled crown specular kicker */}
-          <Lightformer
-            form="rect"
-            intensity={3.0}
-            color="#fff8f0"
-            position={[5.4, 0.8, 1.8]}
-            rotation={[0, -Math.PI / 2.3, 0]}
-            scale={[3.2, 4.5, 1]}
-          />
-          {/* Futuristic neon-cyan lower edge rim accent */}
-          <Lightformer
-            form="ring"
-            intensity={1.45}
-            color="#00f0ff"
-            position={[-3.2, -3.0, 1.5]}
-            rotation={[-Math.PI / 3, Math.PI / 4, 0]}
-            scale={[3.2, 3.2, 1]}
-          />
-          {/* Rear fill softbox for Macro Strap & zirconia sensor array */}
-          <Lightformer
-            form="rect"
-            intensity={2.2}
-            color="#dce8f8"
-            position={[0, 2.0, -5.6]}
-            rotation={[0, Math.PI, 0]}
-            scale={[6.5, 4.2, 1]}
-          />
-        </group>
-      </Environment>
+      {enableCubemap && (
+        <ThreeOptionalEffectBoundary>
+          <Environment resolution={512}>
+            <group rotation={[0, 0, 0]}>
+              <Lightformer
+                form="rect"
+                intensity={3.4}
+                color="#ffffff"
+                position={[0, 5.5, 2.2]}
+                rotation={[Math.PI / 2.4, 0, 0]}
+                scale={[7.5, 3.2, 1]}
+              />
+              <Lightformer
+                form="rect"
+                intensity={2.5}
+                color="#eef6ff"
+                position={[-4.6, 2.2, 3.8]}
+                rotation={[0, Math.PI / 3.2, 0.2]}
+                scale={[2.8, 6.2, 1]}
+              />
+              <Lightformer
+                form="rect"
+                intensity={3.0}
+                color="#fff8f0"
+                position={[5.4, 0.8, 1.8]}
+                rotation={[0, -Math.PI / 2.3, 0]}
+                scale={[3.2, 4.5, 1]}
+              />
+              <Lightformer
+                form="ring"
+                intensity={1.45}
+                color="#00f0ff"
+                position={[-3.2, -3.0, 1.5]}
+                rotation={[-Math.PI / 3, Math.PI / 4, 0]}
+                scale={[3.2, 3.2, 1]}
+              />
+              <Lightformer
+                form="rect"
+                intensity={2.2}
+                color="#dce8f8"
+                position={[0, 2.0, -5.6]}
+                rotation={[0, Math.PI, 0]}
+                scale={[6.5, 4.2, 1]}
+              />
+            </group>
+          </Environment>
+        </ThreeOptionalEffectBoundary>
+      )}
     </>
   );
 }
@@ -454,47 +643,99 @@ export default function WatchCanvas({
   presetNonce,
   autoRotateUserEnabled,
   onModelLoaded,
+  onEngineResolved,
 }: WatchCanvasProps) {
+  const [engineTier, setEngineTier] = useState<RenderEngineTier>('probing');
+
+  useEffect(() => {
+    const detected = detectRenderEngineTier();
+    setEngineTier(detected);
+    if (detected !== 'software') {
+      try {
+        useGLTF.preload('/models/watch.glb');
+      } catch {
+        // ignore preload failures
+      }
+    }
+    if (onEngineResolved) {
+      onEngineResolved(detected);
+    }
+  }, [onEngineResolved]);
+
+  const handleFallbackToSoftware = () => {
+    setEngineTier('software');
+    if (onEngineResolved) {
+      onEngineResolved('software');
+    }
+  };
+
+  if (engineTier === 'probing') {
+    return (
+      <div className="flex h-full w-full items-center justify-center">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#070b12]/80 px-6 py-4 backdrop-blur-xl">
+          <div className="h-7 w-7 animate-spin rounded-full border-2 border-cyber-cyan/25 border-t-cyber-cyan" />
+          <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-cyber-cyan">
+            Calibrating 3D Graphics Pipeline...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (engineTier === 'software') {
+    return (
+      <SoftwareWatchCanvas
+        strapColor={strapColor}
+        isXRay={isXRay}
+        activePreset={activePreset}
+        presetNonce={presetNonce}
+        autoRotateUserEnabled={autoRotateUserEnabled}
+        onModelLoaded={onModelLoaded}
+      />
+    );
+  }
+
+  const isWebGL2 = engineTier === 'webgl2' || engineTier === 'webgl2-compat';
+
   return (
     <div className="relative h-full w-full select-none">
-      <Canvas
-        shadows
-        dpr={[1, 2]}
-        camera={{ position: [0.24, 0.14, 5.55], fov: 35, near: 0.1, far: 45 }}
-        gl={{
-          antialias: true,
-          alpha: true,
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.12,
-        }}
-      >
-        <StudioLightingRig />
+      <WebGLStageErrorBoundary onFallback={handleFallbackToSoftware}>
+        <Canvas
+          shadows={engineTier === 'webgl2'}
+          dpr={engineTier === 'webgl2' ? [1, 2] : [1, 1.5]}
+          camera={{ position: [0.24, 0.14, 5.55], fov: 35, near: 0.1, far: 45 }}
+          gl={(canvas) => createTierWebGLRenderer(canvas as HTMLCanvasElement, engineTier)}
+        >
+          <StudioLightingRig enableCubemap={isWebGL2} />
 
-        <Suspense fallback={<CanvasLoader />}>
-          <WatchModel
-            strapColor={strapColor}
-            isXRay={isXRay}
-            onModelLoaded={onModelLoaded}
-          />
-          <ContactShadows
-            position={[0, -1.58, 0]}
-            opacity={isXRay ? 0.35 : 0.72}
-            scale={7.2}
-            blur={2.35}
-            far={3.4}
-            resolution={512}
-            color={isXRay ? '#00384d' : '#010308'}
-          />
-        </Suspense>
+          <Suspense fallback={<CanvasLoader />}>
+            <WatchModel
+              strapColor={strapColor}
+              isXRay={isXRay}
+              onModelLoaded={onModelLoaded}
+            />
+            {isWebGL2 && (
+              <ThreeOptionalEffectBoundary>
+                <ContactShadows
+                  position={[0, -1.58, 0]}
+                  opacity={isXRay ? 0.35 : 0.72}
+                  scale={7.2}
+                  blur={2.35}
+                  far={3.4}
+                  resolution={512}
+                  color={isXRay ? '#00384d' : '#010308'}
+                />
+              </ThreeOptionalEffectBoundary>
+            )}
+          </Suspense>
 
-        <CameraRig
-          activePreset={activePreset}
-          presetNonce={presetNonce}
-          autoRotateUserEnabled={autoRotateUserEnabled}
-        />
-      </Canvas>
+          <CameraRig
+            activePreset={activePreset}
+            presetNonce={presetNonce}
+            autoRotateUserEnabled={autoRotateUserEnabled}
+          />
+        </Canvas>
+      </WebGLStageErrorBoundary>
     </div>
   );
 }
-
-useGLTF.preload('/models/watch.glb');

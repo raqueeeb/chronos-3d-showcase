@@ -13,7 +13,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
@@ -22,7 +22,10 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="bg-obsidian text-slate-100 antialiased selection:bg-cyber-cyan/25 selection:text-cyber-cyan">
+      <body
+        suppressHydrationWarning
+        className="bg-obsidian text-slate-100 antialiased selection:bg-cyber-cyan/25 selection:text-cyber-cyan"
+      >
         {children}
       </body>
     </html>
