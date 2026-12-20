@@ -716,7 +716,7 @@ export default function SoftwareWatchCanvas({
 
           // Screen-space signed area (CCW front-facing in screen Y-down is negative cross product)
           const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
-          if (area >= -0.05) continue; // Back-face cull
+          if (area >= -1e-5) continue; // Back-face cull
 
           const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
           const maxX = Math.min(bufW - 1, Math.ceil(Math.max(x0, x1, x2)));
@@ -738,9 +738,6 @@ export default function SoftwareWatchCanvas({
             u2 = uvs[i2 * 2]; v2 = uvs[i2 * 2 + 1];
           }
 
-          const dx12 = x1 - x2, dy12 = y1 - y2;
-          const dx20 = x2 - x0, dy20 = y2 - y0;
-
           for (let y = minY; y <= maxY; y++) {
             const pySample = y + 0.5;
             const rowOffset = y * bufW;
@@ -748,14 +745,16 @@ export default function SoftwareWatchCanvas({
             for (let x = minX; x <= maxX; x++) {
               const pxSample = x + 0.5;
 
-              const w0 = ((x1 - pxSample) * (y2 - pySample) - (x2 - pxSample) * (y1 - pySample)) * invArea;
-              if (w0 < 0) continue;
-              const w1 = (dx20 * (pySample - y0) - dy20 * (pxSample - x0)) * invArea;
-              if (w1 < 0) continue;
+              const w0 =
+                ((x1 - pxSample) * (y2 - pySample) - (x2 - pxSample) * (y1 - pySample)) *
+                invArea;
+              if (w0 < -1e-5) continue;
+              const w1 =
+                ((x2 - pxSample) * (y0 - pySample) - (x0 - pxSample) * (y2 - pySample)) *
+                invArea;
+              if (w1 < -1e-5) continue;
               const w2 = 1.0 - w0 - w1;
-              if (w2 < 0) continue;
-              // Guard precision edge
-              if (dx12 === 999999 && dy12 === 999999) continue;
+              if (w2 < -1e-5) continue;
 
               const z = w0 * z0 + w1 * z1 + w2 * z2;
               const pIdx = rowOffset + x;
